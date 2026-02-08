@@ -2,20 +2,23 @@ package com.miriki.ti99.dskimg.domain;
 
 import java.util.Objects;
 
-import com.miriki.ti99.dskimg.domain.constants.DiskLayoutConstants;
+import com.miriki.ti99.blockdev.api.BlockDevice;
+import com.miriki.ti99.blockdev.api.BlockDeviceException;
+import com.miriki.ti99.blockdev.api.BlockDeviceFactory;
+import com.miriki.ti99.blockdev.api.DiskGeometry;
 import com.miriki.ti99.dskimg.domain.io.ImageFormatter;
+import com.miriki.ti99.dskimg.impl.DiskGeometryMapper;
 import com.miriki.ti99.dskimg.io.VolumeInformationBlockIO;
 
 /**
  * High-level factory for creating new, empty TI-99 disk images.
  *
  * Responsibilities:
- *   - allocate the raw byte array
+ *   - determine preset from DiskFormat
+ *   - create BlockDevice
  *   - instantiate Ti99Image
  *   - run low-level formatting (ImageFormatter)
  *   - apply volume metadata (volume name)
- *
- * No file manipulation or directory logic is performed here.
  */
 public final class Ti99ImageFactory {
 
@@ -39,36 +42,56 @@ public final class Ti99ImageFactory {
         Objects.requireNonNull(format, "format must not be null");
 
         // ------------------------------------------------------------
-        // 1. Allocate raw byte array
+        // 1. Find matching preset for this DiskFormat
         // ------------------------------------------------------------
-        int totalBytes = format.getTotalSectors() * DiskLayoutConstants.SECTOR_SIZE;
-        byte[] data = new byte[totalBytes];
+        DiskFormatPreset preset = DiskFormatPreset.allPresets().stream()
+                .filter(p -> p.getFormat().equals(format))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "No DiskFormatPreset matches the given DiskFormat: " + format
+                ));
 
         // ------------------------------------------------------------
-        // 2. Create image wrapper
+        // 2. Determine physical geometry
         // ------------------------------------------------------------
-        Ti99Image image = new Ti99Image(format, data);
+        DiskGeometry geom = DiskGeometryMapper.toGeometry(preset);
 
-        // ------------------------------------------------------------
-        // 3. Low-level formatting (clear sectors, write VIB, ABM, FDI)
-        // ------------------------------------------------------------
-        ImageFormatter.initialize(image);
+        try {
+            // ------------------------------------------------------------
+            // 3. Create BlockDevice
+            // ------------------------------------------------------------
+            BlockDevice dev = BlockDeviceFactory.openRawImage(null, geom);
 
-        // ------------------------------------------------------------
-        // 4. Apply volume name (optional)
-        // ------------------------------------------------------------
-        if (volumeName != null && !volumeName.isBlank()) {
+            // ------------------------------------------------------------
+            // 4. Create image wrapper
+            // ------------------------------------------------------------
+            Ti99Image image = new Ti99Image(format, dev);
 
-            String normalizedName = volumeName.trim();
+            // ------------------------------------------------------------
+            // 5. Low-level formatting (clear sectors, write VIB, ABM, FDI)
+            // ------------------------------------------------------------
+            ImageFormatter.initialize(image,volumeName);
 
-            var vibSector = image.getSector(format.getVibSector());
-            var vib = VolumeInformationBlockIO.readFrom(vibSector);
+            // ------------------------------------------------------------
+            // 6. Apply volume name (optional)
+            // ------------------------------------------------------------
+            if (volumeName != null && !volumeName.isBlank()) {
 
-            vib.setVolumeName(normalizedName);
+                String normalizedName = volumeName.trim();
 
-            VolumeInformationBlockIO.writeTo(vibSector, vib);
+                var vibSector = image.getSector(format.getVibSector());
+                var vib = VolumeInformationBlockIO.readFrom(vibSector);
+
+                vib.setVolumeName(normalizedName);
+
+                VolumeInformationBlockIO.writeTo(vibSector, vib);
+            }
+
+            return image;
+
+        } catch (BlockDeviceException e) {
+            throw new RuntimeException("Failed to create empty image", e);
         }
-
-        return image;
     }
+
 }

@@ -3,7 +3,9 @@ package com.miriki.ti99.dskimg.domain;
 import java.util.Arrays;
 import java.util.Objects;
 
-import com.miriki.ti99.dskimg.domain.enums.FileType;
+import com.miriki.ti99.dskimg.domain.constants.DiskLayoutConstants;
+import com.miriki.ti99.dskimg.domain.enums.HfdcEncoding;
+import com.miriki.ti99.dskimg.domain.enums.HfdcFileKind;
 import com.miriki.ti99.dskimg.domain.enums.RecordFormat;
 import com.miriki.ti99.dskimg.dto.Ti99FileDTO;
 
@@ -13,10 +15,10 @@ import com.miriki.ti99.dskimg.dto.Ti99FileDTO;
  * This class is *not* the on‑disk FDR. Instead, it represents a fully
  * materialized file as used by the application layer.
  *
- * Three conceptual layers are strictly separated:
+ * Drei Ebenen:
  *   1. TFI‑FLAGS  (FIAD/TIFILES header flags)
- *   2. SEMANTICS  (FileType + RecordFormat)
- *   3. FDR‑STATUSBYTE (HFDC bits 7,6,5,4,3,1,0)
+ *   2. SEMANTICS  (HfdcFileKind + HfdcEncoding + RecordFormat)
+ *   3. FDR‑STATUSBYTE (HFDC bits 7,5,4,3,1,0)
  */
 public final class Ti99File {
 
@@ -37,8 +39,9 @@ public final class Ti99File {
     private long timestamp;
 
     // Modern semantic fields
-    private FileType type;            // PGM, DIS, INT
-    private RecordFormat format;      // FIX, VAR
+    private HfdcFileKind kind;        // PROGRAM / DATA
+    private HfdcEncoding encoding;    // ASCII / BINARY
+    private RecordFormat format;      // FIX / VAR
 
     // ============================================================
     //  CONSTRUCTORS
@@ -61,16 +64,57 @@ public final class Ti99File {
         this.fileName = filename.trim();
         this.fileTypeLabel = fileTypeLabel.trim();
         this.recordLength = recordLength;
+        interpretFileTypeLabel();
         this.content = (content != null) ? Arrays.copyOf(content, content.length) : new byte[0];
     }
 
+    private void interpretFileTypeLabel() {
+        switch (fileTypeLabel.toUpperCase()) {
+            case "PROGRAM":
+                kind = HfdcFileKind.PROGRAM;
+                format = RecordFormat.FIX;
+                recordLength = 0;
+                encoding = HfdcEncoding.INT;
+                break;
+
+            case "INT/FIX":
+                kind = HfdcFileKind.DATA;
+                encoding = HfdcEncoding.INT;
+                format = RecordFormat.FIX;
+                break;
+
+            case "INT/VAR":
+                kind = HfdcFileKind.DATA;
+                encoding = HfdcEncoding.INT;
+                format = RecordFormat.VAR;
+                break;
+
+            case "DIS/FIX":
+                kind = HfdcFileKind.DATA;
+                encoding = HfdcEncoding.DIS;
+                format = RecordFormat.FIX;
+                break;
+
+            case "DIS/VAR":
+                kind = HfdcFileKind.DATA;
+                encoding = HfdcEncoding.DIS;
+                format = RecordFormat.VAR;
+                break;
+
+            default:
+                throw new IllegalArgumentException("Unknown TI file type: " + fileTypeLabel);
+        }
+    }
+    
     // ============================================================
     //  SEMANTIC PROPERTIES
     // ============================================================
 
-    public boolean isProgram()  { return type == FileType.PGM; }
-    public boolean isInternal() { return type == FileType.INT; }
-    public boolean isDisplay()  { return type == FileType.DIS; }
+    public boolean isProgram()  { return kind == HfdcFileKind.PROGRAM; }
+    public boolean isData()     { return kind == HfdcFileKind.DATA; }
+
+    public boolean isBinary()   { return encoding == HfdcEncoding.INT; }
+    public boolean isAscii()    { return encoding == HfdcEncoding.DIS; }
 
     public boolean isVariable() { return format == RecordFormat.VAR; }
     public boolean isFixed()    { return format == RecordFormat.FIX; }
@@ -98,8 +142,7 @@ public final class Ti99File {
         if (isProgram()) status |= 0x01;
 
         // Bit 1: Binary/ASCII
-        // DISPLAY = ASCII, INTERNAL/PROGRAM = Binary
-        if (isInternal() || isProgram()) status |= 0x02;
+        if (isBinary()) status |= 0x02;
 
         // Bit 3: Protected
         if (tfiIsProtected()) status |= 0x08;
@@ -136,10 +179,29 @@ public final class Ti99File {
     // ============================================================
 
     public void setFileName(String name) { this.fileName = Objects.requireNonNull(name).trim(); }
-    public void setFileTypeLabel(String type) { this.fileTypeLabel = Objects.requireNonNull(type).trim(); }
+    public void setFileTypeLabel(String type) { this.fileTypeLabel = Objects.requireNonNull(type).trim(); interpretFileTypeLabel();}
 
+    /*
     public void setContent(byte[] data) {
         this.content = (data != null) ? Arrays.copyOf(data, data.length) : new byte[0];
+    }
+    */
+    public void setContent(byte[] data) {
+        this.content = (data != null) ? Arrays.copyOf(data, data.length) : new byte[0];
+        this.packedContent = this.content;   // default
+    }
+
+    public void pack() {
+        if (isFixed() && recordLength > 0) {
+            int rl = recordLength;
+            int records = content.length / rl;
+            int recordsPerSector = DiskLayoutConstants.SECTOR_SIZE / rl;
+            int neededSectors = (records + recordsPerSector - 1) / recordsPerSector;
+            int packedLength = neededSectors * DiskLayoutConstants.SECTOR_SIZE;
+            this.packedContent = Arrays.copyOf(content, packedLength);
+        } else {
+            this.packedContent = content;
+        }
     }
 
     public void setFlags(int flags) { this.flags = flags; }
@@ -148,7 +210,8 @@ public final class Ti99File {
     public void setTimestamp(long ts) { this.timestamp = ts; }
     public void setDirSize(int size) { this.dirSize = size; }
 
-    public void setType(FileType t) { this.type = t; }
+    public void setKind(HfdcFileKind kind) { this.kind = kind; }
+    public void setEncoding(HfdcEncoding encoding) { this.encoding = encoding; }
     public void setFormat(RecordFormat f) { this.format = f; }
 
     // ============================================================
@@ -158,7 +221,8 @@ public final class Ti99File {
     public String getFileName() { return fileName; }
     public String getFileTypeLabel() { return fileTypeLabel; }
 
-    public FileType getType() { return type; }
+    public HfdcFileKind getKind() { return kind; }
+    public HfdcEncoding getEncoding() { return encoding; }
     public RecordFormat getFormat() { return format; }
 
     public byte[] getContent() { return Arrays.copyOf(content, content.length); }
@@ -213,7 +277,8 @@ public final class Ti99File {
     public String toString() {
         return "Ti99File{" +
                 "name='" + fileName + '\'' +
-                ", type=" + type +
+                ", kind=" + kind +
+                ", encoding=" + encoding +
                 ", format=" + format +
                 ", logicalSize=" + getLogicalSize() +
                 ", dirSize=" + dirSize +

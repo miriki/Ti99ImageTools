@@ -5,6 +5,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+
+import com.miriki.ti99.blockdev.api.BlockDevice;
+import com.miriki.ti99.blockdev.api.BlockDeviceException;
+import com.miriki.ti99.blockdev.api.BlockDeviceFactory;
+import com.miriki.ti99.blockdev.api.DiskGeometry;
 
 import com.miriki.ti99.dskimg.Ti99DiskImage;
 import com.miriki.ti99.dskimg.dto.*;
@@ -13,10 +19,13 @@ import com.miriki.ti99.dskimg.io.FileDescriptorIndexIO;
 import com.miriki.ti99.dskimg.io.FileDescriptorRecordIO;
 import com.miriki.ti99.dskimg.io.VolumeInformationBlockIO;
 import com.miriki.ti99.dskimg.domain.*;
-import com.miriki.ti99.dskimg.domain.enums.FileType;
+import com.miriki.ti99.dskimg.domain.constants.VolumeConstants;
+import com.miriki.ti99.dskimg.domain.enums.HfdcEncoding;
+import com.miriki.ti99.dskimg.domain.enums.HfdcFileKind;
 import com.miriki.ti99.dskimg.domain.enums.RecordFormat;
 import com.miriki.ti99.dskimg.domain.fscheck.FilesystemCheckResult;
 import com.miriki.ti99.dskimg.domain.fscheck.FilesystemRepairReport;
+import com.miriki.ti99.dskimg.domain.io.ImageFormatter;
 import com.miriki.ti99.dskimg.domain.io.Ti99FileIO;
 
 public class Ti99DiskImageImpl implements Ti99DiskImage {
@@ -24,8 +33,8 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
     private Path sourcePath;
     private DiskFormatPreset formatPreset;
     private DiskFormat format;
-    private byte[] imageData;
 
+    private BlockDevice blockDevice;
     private Ti99Image domainImage;
 
     @Override
@@ -57,8 +66,7 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
     public Ti99DiskImageImpl(Ti99Image image) {
         this.domainImage = Objects.requireNonNull(image);
         this.format = image.getFormat();
-        this.formatPreset = null; // kein Preset rekonstruierbar
-        this.imageData = image.getRawData();
+        this.formatPreset = null;
     }
 
     // ============================================================
@@ -69,14 +77,35 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
         try {
             byte[] raw = Files.readAllBytes(path);
 
-            DiskFormatPreset preset = DiskFormat.detectFormat(raw);
-            this.formatPreset = preset;
-            this.format = preset.getFormat();
-            this.domainImage = new Ti99Image(format, raw);
-            this.imageData = domainImage.getRawData();
+            DiskFormatPreset preset = null;
+            try {
+                preset = DiskFormat.detectFormat(raw);
+            } catch (Exception ignore) {}
+
+            DiskGeometry geom;
+
+            if (preset != null) {
+                this.formatPreset = preset;
+                this.format = preset.getFormat();
+                geom = DiskGeometryMapper.toGeometry(preset);
+            } else {
+                Optional<DiskGeometry> geomOpt =
+                        DiskGeometryMapper.detectAnyGeometry(raw.length);
+
+                if (geomOpt.isEmpty()) {
+                    throw new IllegalArgumentException("Unknown disk geometry for file: " + path);
+                }
+
+                geom = geomOpt.get();
+                this.formatPreset = null;
+                this.format = DiskFormat.generic(geom);
+            }
+
+            this.blockDevice = BlockDeviceFactory.openRawImage(path.toString(), geom);
+            this.domainImage = new Ti99Image(format, blockDevice);
             this.sourcePath = path;
 
-        } catch (IOException e) {
+        } catch (IOException | BlockDeviceException e) {
             throw new RuntimeException("Failed to read disk image: " + path, e);
         }
     }
@@ -105,6 +134,8 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
             FileDescriptorRecord fdr =
                     FileDescriptorRecordIO.readFrom(image.getSector(sector));
 
+            fdr.setFirstSector(sector); // ⭐ MUSS REIN ⭐
+            
             if (!fdr.isEmpty() && !fdr.getFileName().isBlank()) {
                 fs.addFile(fdr);
             }
@@ -118,13 +149,59 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
 
         this.formatPreset = preset;
         this.format = preset.getFormat();
-        this.domainImage = new Ti99Image(format);
-        this.imageData = domainImage.getRawData();
-        this.sourcePath = null;
+
+        try {
+            DiskGeometry geom = DiskGeometryMapper.toGeometry(preset);
+
+            this.blockDevice = BlockDeviceFactory.openRawImage(null, geom);
+            this.domainImage = new Ti99Image(format, blockDevice);
+
+            ImageFormatter.initialize(domainImage,VolumeConstants.DEFAULT_VOLUME_NAME);
+
+            this.sourcePath = null;
+
+        } catch (BlockDeviceException e) {
+            throw new RuntimeException("Failed to create empty image", e);
+        }
     }
 
-    private void flushDomainToBytes() {
-        // domainImage.toBytes() – falls später benötigt
+    public static void saveFileSystem(Ti99Image image, Ti99FileSystem fs) {
+
+        DiskFormat format = image.getFormat();
+
+        // 1. VIB zurückschreiben
+        VolumeInformationBlockIO.writeTo(
+                image.getSector(format.getVibSector()),
+                fs.getVib()
+        );
+
+        // 2. ABM zurückschreiben
+        /*
+        AllocationBitmapIO.writeTo(
+                image.getSector(format.getAbmSector()),
+                fs.getAbm()
+        );
+        */
+
+        // 3. FDI zurückschreiben
+        FileDescriptorIndexIO.writeTo(
+                image.getSector(format.getFdiSector()),
+                fs.getFdi()
+        );
+
+        // 4. FDRs zurückschreiben
+        List<FileDescriptorRecord> files = fs.getFiles();
+        int[] sectors = fs.getFdi().getFdrSectors();
+
+        for (int i = 0; i < files.size(); i++) {
+            int sector = sectors[i];
+            if (sector > 0) {
+                FileDescriptorRecordIO.writeTo(
+                        image.getSector(sector),
+                        files.get(i)
+                );
+            }
+        }
     }
 
     // ============================================================
@@ -153,12 +230,11 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
     public void save(Path target) {
         Objects.requireNonNull(target);
 
-        flushDomainToBytes();
-
         try {
-            Files.write(target, imageData);
+            byte[] raw = blockDevice.readAll();
+            Files.write(target, raw);
             this.sourcePath = target;
-        } catch (IOException e) {
+        } catch (IOException | BlockDeviceException e) {
             throw new RuntimeException("Failed to save disk image: " + target, e);
         }
     }
@@ -176,29 +252,43 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
     // ============================================================
 
     @Override
-    public void writeFile(String name, byte[] data, FileType type, RecordFormat format, int recordLength) {
+    public void writeFile(String name,
+                          byte[] data,
+                          HfdcFileKind kind,
+                          HfdcEncoding encoding,
+                          RecordFormat format,
+                          int recordLength) {
 
         Objects.requireNonNull(name);
         Objects.requireNonNull(data);
-        Objects.requireNonNull(type);
+        Objects.requireNonNull(kind);
+        Objects.requireNonNull(encoding);
         Objects.requireNonNull(format);
 
         Ti99FileSystem fs = loadFileSystem(domainImage);
 
         Ti99File file = new Ti99File();
         file.setFileName(name);
-        file.setContent(data);
-        file.setType(type);
+        file.setKind(kind);
+        file.setEncoding(encoding);
         file.setFormat(format);
         file.setRecordLength(recordLength);
+        file.setContent(data);      // <-- Packing passiert jetzt HIER automatisch
 
+        file.pack();
         FileWriter.createFile(fs, file);
     }
 
     @Override
-    public void writeFile(String name, Path hostFile, FileType type, RecordFormat format, int recordLength) throws IOException {
+    public void writeFile(String name,
+                          Path hostFile,
+                          HfdcFileKind kind,
+                          HfdcEncoding encoding,
+                          RecordFormat format,
+                          int recordLength) throws IOException {
+
         byte[] data = Files.readAllBytes(hostFile);
-        writeFile(name, data, type, format, recordLength);
+        writeFile(name, data, kind, encoding, format, recordLength);
     }
 
     @Override
@@ -219,7 +309,6 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
 
     @Override
     public byte[] readFile(String name) throws IOException {
-
         Objects.requireNonNull(name);
 
         Ti99FileSystem fs = loadFileSystem(domainImage);
@@ -240,7 +329,6 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
 
     @Override
     public byte[] readTiFile(String name) throws IOException {
-
         Ti99FileSystem fs = loadFileSystem(domainImage);
 
         FileDescriptorRecord fdr = fs.getFiles().stream()
@@ -250,8 +338,6 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
 
         Ti99File file = Ti99FileIO.readFile(fs, fdr);
 
-        // Die Library liefert nur Content.
-        // FIAD erzeugt den TI-FILES-Header.
         return file.getContent();
     }
 
@@ -290,7 +376,6 @@ public class Ti99DiskImageImpl implements Ti99DiskImage {
 
     @Override
     public List<Ti99FileDTO> listFiles() {
-
         Ti99FileSystem fs = loadFileSystem(domainImage);
 
         return Ti99FileIO.readDirectory(fs).stream()

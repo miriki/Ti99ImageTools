@@ -39,6 +39,12 @@
 		    <version>${logback.version}</version>
 		</dependency>
 		
+		<dependency>
+		    <groupId>com.miriki.ti99</groupId>
+		    <artifactId>ti99-blockdev-lib</artifactId>
+		    <version>1.0.0</version>
+		</dependency>
+		
     </dependencies>
 
 </project>

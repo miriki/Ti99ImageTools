@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import com.miriki.ti99.dskimg.domain.DiskFormat;
 import com.miriki.ti99.dskimg.domain.Ti99Image;
 import com.miriki.ti99.dskimg.domain.constants.FdrConstants;
 
@@ -53,30 +54,79 @@ public final class DataChainBlockIO {
         return chain;
     }
 
-    public static void writeClusterChain(Ti99Image image, int fdrSector, List<Integer> clusters) {
-        // 1) DCP-Sektor bestimmen
-        int dcpSector = fdrSector + 1; // oder wie dein Format es definiert
+    private static byte[] encodeHfdcDcp(int startSector, int length) {
+        int last = startSector + length - 1;
 
-        // 2) Sektor holen
-        Sector dcp = image.getSector(dcpSector);
+        int n0 = startSector & 0xFFF;   // 12 Bit Start
+        int m0 = last        & 0xFFF;   // 12 Bit Ende
 
-        // 3) Clusterliste schreiben
-        byte[] raw = dcp.getBytes();
-        int pos = 0;
+        byte b0 = (byte)(n0 & 0xFF);               // N1N2
+        byte b1 = (byte)(((n0 >> 8) & 0x0F)        // N3
+                       | ((m0 << 4) & 0xF0));      // M1
+        byte b2 = (byte)((m0 >> 4) & 0xFF);        // M3M2
 
-        for (int c : clusters) {
-            raw[pos++] = (byte) ((c >> 8) & 0xFF);
-            raw[pos++] = (byte) (c & 0xFF);
+        return new byte[]{ b0, b1, b2 };
+    }
+
+    public static void writeClusterChain(
+            Ti99Image image,
+            int fdrSector,
+            List<Integer> clusters)
+    {
+        Objects.requireNonNull(image, "image must not be null");
+        Objects.requireNonNull(clusters, "clusters must not be null");
+
+        Sector fdr = image.getSector(fdrSector);
+        byte[] raw = fdr.getBytes();
+
+        int pos = FdrConstants.FDR_DCP_OFFSET;
+
+        // Clusterliste sortieren
+        List<Integer> sorted = new ArrayList<>(clusters);
+        sorted.sort(Integer::compareTo);
+
+        DiskFormat fmt = image.getFormat();
+        int spc = fmt.getSectorsPerCluster();
+        int firstData = fmt.getFirstDataSector();
+
+        int i = 0;
+        while (i < sorted.size()) {
+
+            int startCluster = sorted.get(i);
+
+            // *** WICHTIG: Cluster → physischer Sektor ***
+            int startSector = firstData + startCluster * spc;
+
+            int length = spc;
+            int j = i + 1;
+
+            // contiguous Cluster zusammenfassen
+            while (j < sorted.size() &&
+                   sorted.get(j) == sorted.get(j - 1) + 1) {
+                length += spc;
+                j++;
+            }
+
+            // HFDC‑DCP‑Eintrag erzeugen
+            byte[] dcp = encodeHfdcDcp(startSector, length);
+
+            raw[pos++] = dcp[0];
+            raw[pos++] = dcp[1];
+            raw[pos++] = dcp[2];
+
+            i = j;
         }
 
         // Terminator
         raw[pos++] = 0;
         raw[pos++] = 0;
+        raw[pos++] = 0;
 
         // zurückschreiben
-        for (int i = 0; i < raw.length; i++) {
-            dcp.set(i, raw[i]);
+        for (int k = 0; k < raw.length; k++) {
+            fdr.set(k, raw[k]);
         }
+        fdr.flush();
     }
 
     // ============================================================

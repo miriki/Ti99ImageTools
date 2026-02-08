@@ -37,7 +37,7 @@ public final class ImageFormatter {
     /**
      * Formats the given image according to its DiskFormat.
      */
-    public static void initialize(Ti99Image image) {
+    public static void initialize(Ti99Image image, String volumeName) {
 
         DiskFormat fmt = image.getFormat();
         int totalSectors = fmt.getTotalSectors();
@@ -49,7 +49,7 @@ public final class ImageFormatter {
         AllocationBitmap abm = initializeAllocationBitmap(fmt);
 
         // 3. Write VIB
-        writeVib(image, fmt, abm);
+        writeVib(image, fmt, abm, volumeName);
 
         // 4. Write empty FDI
         writeEmptyFdi(image, fmt);
@@ -67,7 +67,9 @@ public final class ImageFormatter {
         Arrays.fill(empty, (byte) DiskLayoutConstants.ERASED_BYTE);
 
         for (int sec = 0; sec < totalSectors; sec++) {
-            image.getSector(sec).setData(empty);
+        	Sector s = image.getSector(sec);
+        	s.setData(empty);
+        	s.flush();
         }
     }
 
@@ -102,11 +104,11 @@ public final class ImageFormatter {
     //  STEP 3 – WRITE VIB
     // ============================================================
 
-    private static void writeVib(Ti99Image image, DiskFormat fmt, AllocationBitmap abm) {
+    private static void writeVib(Ti99Image image, DiskFormat fmt, AllocationBitmap abm, String volumeName) {
 
     	// log.debug( "writeVib( image='{}', fmt='{}', abm='{}' )", image.toString(), fmt.toString(), abm.toString() );
     	
-    	log.trace( "  volume:             '{}'", VolumeConstants.DEFAULT_VOLUME_NAME );
+    	log.trace( "  volume:             '{}'", volumeName );
     	log.trace( "  getTotalSectors:    '{}'", fmt.getTotalSectors() );
     	log.trace( "  getSectorsPerTrack: '{}'", fmt.getSectorsPerTrack() );
     	log.trace( "  getTracksPerSide:   '{}'", fmt.getTracksPerSide() );
@@ -119,7 +121,7 @@ public final class ImageFormatter {
     	log.trace( "  abm:                '{}'", abm.toBytes() );
     	
         VolumeInformationBlock vib = new VolumeInformationBlock(
-        		VolumeConstants.DEFAULT_VOLUME_NAME, // default name
+        		volumeName, // default name
                 fmt.getTotalSectors(),
                 fmt.getSectorsPerTrack(),
                 fmt.getTracksPerSide(),
@@ -134,6 +136,7 @@ public final class ImageFormatter {
 
         Sector vibSector = image.getSector(fmt.getVibSector());
         VolumeInformationBlockIO.writeTo(vibSector, vib);
+        vibSector.flush();
     }
 
     // ============================================================
@@ -149,6 +152,7 @@ public final class ImageFormatter {
 
         Sector fdiSector = image.getSector(fmt.getFdiSector());
         FileDescriptorIndexIO.writeTo(fdiSector, fdi);
+        fdiSector.flush();
     }
 
     // ============================================================
@@ -166,6 +170,7 @@ public final class ImageFormatter {
         for (int i = 0; i < count; i++) {
             Sector sector = image.getSector(first + i);
             sector.setData(empty);
+            sector.flush();
         }
     }
 }

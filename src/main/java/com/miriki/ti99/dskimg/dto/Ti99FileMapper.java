@@ -1,6 +1,7 @@
 package com.miriki.ti99.dskimg.dto;
 
 import com.miriki.ti99.dskimg.domain.Ti99File;
+import com.miriki.ti99.dskimg.domain.enums.HfdcEncoding;
 
 public final class Ti99FileMapper {
 
@@ -8,11 +9,17 @@ public final class Ti99FileMapper {
 
     public static Ti99FileDTO toDTO(Ti99File file) {
 
+        // HFDC type description
+        String typeDescription =
+                file.getKind().name() + "/" +
+                file.getFormat().name() + "/" +
+                (file.getEncoding() == HfdcEncoding.INT ? "BINARY" : "ASCII");
+
         return new Ti99FileDTO(
                 file.getFileName(),
-                file.getType().name(),        // oder file.getType().toString()
+                typeDescription,
                 file.getRecordLength(),
-                file.getContent(),            // content ist im DTO immutable kopiert
+                file.getContent(),
                 file.getFlags(),
                 file.getRecordsPerSector(),
                 file.getTimestamp()

@@ -151,6 +151,23 @@ public final class AllocationBitmap {
         return Arrays.copyOf(result, result.length);
     }
 
+    public boolean[] toBooleanArray() {
+
+        boolean[] result = new boolean[VibConstants.MAX_BITMAP_SECTORS];
+
+        // used[]
+        for (int sector = 0; sector < totalSectors; sector++) {
+            result[sector] = used[sector];
+        }
+
+        // blocked[]
+        for (int i = 0; i < blocked.length; i++) {
+            result[totalSectors + i] = blocked[i];
+        }
+
+        return result;
+    }
+
     /**
      * Deserializes a packed bitmap into an AllocationBitmap.
      */

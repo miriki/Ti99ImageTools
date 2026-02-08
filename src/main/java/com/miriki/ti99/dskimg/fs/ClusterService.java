@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import com.miriki.ti99.dskimg.domain.*;
 import com.miriki.ti99.dskimg.domain.constants.DiskLayoutConstants;
+import com.miriki.ti99.dskimg.domain.constants.FdrConstants;
 import com.miriki.ti99.dskimg.io.Cluster;
 import com.miriki.ti99.dskimg.io.DataChainBlockIO;
 import com.miriki.ti99.dskimg.io.Sector;
@@ -131,6 +132,8 @@ public final class ClusterService {
         Objects.requireNonNull(clusters, "clusters must not be null");
         Objects.requireNonNull(data, "data must not be null");
 
+        AllocationBitmap abm = fs.getAbm();
+        
         if (clusters.isEmpty()) {
             throw new IllegalArgumentException("clusters must not be empty");
         }
@@ -151,6 +154,9 @@ public final class ClusterService {
             for (int s = 0; s < sectorsPerCluster; s++) {
                 Sector sector = cluster.getSector(s);
                 pos = writeSector(sector, data, pos, sectorSize);
+                sector.flush();
+                int sectorNumber = FdrConstants.FIRST_DATA_SECTOR_SSSD + clusterIndex * sectorsPerCluster + s;
+                abm.setUsed(sectorNumber,true);
             }
         }
     }

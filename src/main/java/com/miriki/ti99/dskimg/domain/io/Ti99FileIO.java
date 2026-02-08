@@ -3,16 +3,19 @@ package com.miriki.ti99.dskimg.domain.io;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.miriki.ti99.dskimg.domain.DataChainPointer;
 import com.miriki.ti99.dskimg.domain.DiskFormat;
+import com.miriki.ti99.dskimg.domain.FdrStatus;
+import com.miriki.ti99.dskimg.domain.FileAttribute;
 import com.miriki.ti99.dskimg.domain.FileDescriptorIndex;
 import com.miriki.ti99.dskimg.domain.FileDescriptorRecord;
-import com.miriki.ti99.dskimg.domain.FileStatusBuilder;
 import com.miriki.ti99.dskimg.domain.Ti99File;
 import com.miriki.ti99.dskimg.domain.Ti99FileSystem;
 import com.miriki.ti99.dskimg.domain.constants.DiskLayoutConstants;
@@ -141,7 +144,92 @@ public final class Ti99FileIO {
     }
 
     // ============================================================
-    //  HELPER – CLUSTER / CONTENT
+    //  HELPER – BUILD Ti99File FROM FDR
+    // ============================================================
+
+    private static Ti99File buildTi99FileFromFdrAndContent(FileDescriptorRecord fdr, byte[] content) {
+        FdrStatus status = fdr.getStatus();
+
+        Ti99File file = new Ti99File();
+        file.setFileName(fdr.getFileName());
+        file.setKind(status.getKind());
+        file.setEncoding(status.getEncoding());
+        file.setFormat(status.getFormat());
+        file.setContent(content);
+        file.setFlags(fdr.getFileStatus());
+        file.setRecordLength(fdr.getLogicalRecordLength());
+        file.setRecordsPerSector(fdr.getRecordsPerSector());
+        file.setTimestamp(fdr.getUpdateTimestamp());
+        return file;
+    }
+
+    private static Ti99File buildTi99FileFromFdrForDirectory(FileDescriptorRecord fdr) {
+        FdrStatus status = fdr.getStatus();
+
+        Ti99File file = new Ti99File();
+        file.setFileName(fdr.getFileName());
+        file.setKind(status.getKind());
+        file.setEncoding(status.getEncoding());
+        file.setFormat(status.getFormat());
+        file.setFlags(fdr.getFileStatus());
+        file.setRecordLength(fdr.getLogicalRecordLength());
+        file.setRecordsPerSector(fdr.getRecordsPerSector());
+        file.setTimestamp(fdr.getUpdateTimestamp());
+        return file;
+    }
+
+    // ============================================================
+    //  HELPER – FDR UPDATE
+    // ============================================================
+
+    private static FileDescriptorRecord buildUpdatedFdr(
+            FileDescriptorRecord original,
+            Ti99File file,
+            List<Integer> newClusters,
+            int totalSectors,
+            int eofOffset,
+            int timestamp) {
+
+        // HFDC-Statusbyte erzeugen
+        FdrStatus status = new FdrStatus(
+                file.getKind(),
+                file.getEncoding(),
+                file.getFormat(),
+                EnumSet.noneOf(FileAttribute.class) // TODO: wenn Flags → Attribute
+        );
+
+        original.setStatus(status);
+
+        // DCP-Liste erzeugen
+        List<DataChainPointer> dcpList = new ArrayList<>();
+        for (int cluster : newClusters) {
+            byte[] raw = new byte[3];
+            raw[0] = (byte) (cluster & 0xFF);
+            raw[1] = (byte) ((cluster >> 8) & 0x0F);
+            raw[2] = 0;
+            dcpList.add(new DataChainPointer(raw));
+        }
+
+        // expandierte Sektorkette
+        List<Integer> expanded = new ArrayList<>();
+        for (DataChainPointer dcp : dcpList) {
+            for (int s = dcp.getFirstSector(); s <= dcp.getLastSector(); s++) {
+                expanded.add(s);
+            }
+        }
+
+        original.setDataChainPointers(dcpList);
+        original.setDataChain(expanded);
+        original.setUsedSectors(totalSectors);
+        original.setUsedClusters(dcpList.stream().mapToInt(DataChainPointer::clusterCount).sum());
+        original.setEofOffset(eofOffset);
+        original.setUpdateTimestamp(timestamp);
+
+        return original;
+    }
+
+    // ============================================================
+    //  (Rest unverändert)
     // ============================================================
 
     private static List<Integer> readClusterChain(Ti99FileSystem fs, FileDescriptorRecord fdr) {
@@ -175,10 +263,6 @@ public final class Ti99FileIO {
         return fullData;
     }
 
-    // ============================================================
-    //  HELPER – FILE LENGTH / CLUSTER CALCULATION
-    // ============================================================
-
     private static int calculateFileLength(int totalSectors, int sectorSize, int eofOffset) {
         if (totalSectors <= 0) return 0;
         if (eofOffset == 0) return totalSectors * sectorSize;
@@ -194,70 +278,6 @@ public final class Ti99FileIO {
         if (neededSectors <= 0) return 0;
         return (neededSectors + sectorsPerCluster - 1) / sectorsPerCluster;
     }
-
-    // ============================================================
-    //  HELPER – FDR UPDATE / BUILD
-    // ============================================================
-
-    private static FileDescriptorRecord buildUpdatedFdr(
-            FileDescriptorRecord original,
-            Ti99File file,
-            List<Integer> newClusters,
-            int totalSectors,
-            int eofOffset,
-            int timestamp) {
-
-        int newStatus = FileStatusBuilder.buildStatusByte(file);
-
-        return original
-                .withFileStatus(newStatus)
-                .withUsedSectors(totalSectors)
-                .withEofOffset(eofOffset)
-                .withUpdateDate(timestamp)
-                .withDataChain(newClusters);
-    }
-
-    /*
-    public static FileType parseFileType(String s) {
-        if (s == null) return null;
-
-        s = s.trim().toUpperCase();
-
-        return switch (s) {
-            case "PROGRAM", "PGM" -> FileType.PGM;
-            case "DIS", "DISPLAY" -> FileType.DIS;
-            case "INT", "INTERNAL" -> FileType.INT;
-            default -> throw new IllegalArgumentException("Unknown file type: " + s);
-        };
-    }
-    */
-    
-    private static Ti99File buildTi99FileFromFdrAndContent(FileDescriptorRecord fdr, byte[] content) {
-        Ti99File file = new Ti99File();
-        file.setFileName(fdr.getFileName());
-        file.setType(FileTypeIO.decode(fdr.getFileStatus()));
-        file.setContent(content);
-        file.setFlags(fdr.getFileStatus());
-        file.setRecordLength(fdr.getLogicalRecordLength());
-        file.setRecordsPerSector(fdr.getRecordsPerSector());
-        file.setTimestamp(fdr.getUpdateTimestamp());
-        return file;
-    }
-
-    private static Ti99File buildTi99FileFromFdrForDirectory(FileDescriptorRecord fdr) {
-        Ti99File file = new Ti99File();
-        file.setFileName(fdr.getFileName());
-        file.setType(FileTypeIO.decode(fdr.getFileStatus()));
-        file.setFlags(fdr.getFileStatus());
-        file.setRecordLength(fdr.getLogicalRecordLength());
-        file.setRecordsPerSector(fdr.getRecordsPerSector());
-        file.setTimestamp(fdr.getUpdateTimestamp());
-        return file;
-    }
-
-    // ============================================================
-    //  HELPER – CLUSTER MANAGEMENT / FDR WRITE
-    // ============================================================
 
     private static void freeExistingClustersIfAny(Ti99FileSystem fs, FileDescriptorRecord fdr) {
         if (!fdr.getDataChain().isEmpty()) {
@@ -280,10 +300,6 @@ public final class Ti99FileIO {
         log.info("EOF offset = {}", updated.getEofOffset());
         log.info("Updated timestamp = {}", updated.getUpdateTimestamp());
     }
-
-    // ============================================================
-    //  HELPER – DELETE SUPPORT
-    // ============================================================
 
     private static void clearFdrSector(Ti99FileSystem fs, int fdrSector) {
         Sector s = fs.getImage().getSector(fdrSector);
@@ -308,10 +324,6 @@ public final class Ti99FileIO {
         int fdiSector = fs.getImage().getFormat().getFdiSector();
         FileDescriptorIndexIO.writeTo(fs.getImage().getSector(fdiSector), fs.getFdi());
     }
-
-    // ============================================================
-    //  HELPER – FDR SECTOR INDEX
-    // ============================================================
 
     private static int fdrSectorIndex(Ti99FileSystem fs, FileDescriptorRecord fdr) {
         int index = fs.getFiles().indexOf(fdr);

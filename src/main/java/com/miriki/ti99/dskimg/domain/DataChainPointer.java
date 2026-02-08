@@ -61,7 +61,7 @@ public final class DataChainPointer {
     public int getSectorCount() {
         int m1n3 = raw[1] & 0xFF;
         int m3m2 = raw[2] & 0xFF;
-        return ((m3m2 << 8) | (m1n3 & 0xF0)) >> 4;
+        return ((m1n3 & 0xF0) >> 4) | (m3m2 << 4);
     }
 
     /**

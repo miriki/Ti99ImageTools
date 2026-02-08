@@ -75,6 +75,25 @@ public final class DiskFormatPreset {
                     DiskFormat::createStandardSssd
             );
 
+    public static final DiskFormatPreset TI_SSDD =
+            new DiskFormatPreset(
+                    "TI DSSD 40-Track",
+                    "Double-sided, single-density, 40 tracks, 9 sectors/track (720 sectors)",
+                    () -> new DiskFormat(
+                            40 * 1 * 18,
+                            18,
+                            40,
+                            1,
+                            DiskDensity.DD,
+                            0,
+                            1,
+                            2,
+                            32,
+                            34,
+                            1
+                    )
+            );
+
     public static final DiskFormatPreset TI_DSSD =
             new DiskFormatPreset(
                     "TI DSSD 40-Track",
@@ -157,6 +176,7 @@ public final class DiskFormatPreset {
 
     private static final List<DiskFormatPreset> ALL = List.of(
             TI_SSSD,
+            TI_SSDD,
             TI_DSSD,
             TI_DSDD,
             TI_DSSD_80,

@@ -40,10 +40,14 @@ public final class FileNameIO {
 
         String upper = name
                 .toUpperCase()
-                .replaceAll("[^A-Z0-9._]", " "); // later on: regard FIAD?
+                .replaceAll("[^A-Z0-9 ]", " "); // TI-DOS erlaubt nur A-Z, 0-9, SPACE
 
-        // pad right with spaces, then cut to 10 chars
-        return String.format("%-" + FdrConstants.FDR_FILE_NAME_SIZE + "s", upper).substring(0, FdrConstants.FDR_FILE_NAME_SIZE);
+        return String.format("%-" + FdrConstants.FDR_FILE_NAME_SIZE + "s", upper)
+                .substring(0, FdrConstants.FDR_FILE_NAME_SIZE);
+    }
+
+    public static String toTiVolumeName(String name) {
+    	return toTiFileName(name);
     }
 
     // ============================================================

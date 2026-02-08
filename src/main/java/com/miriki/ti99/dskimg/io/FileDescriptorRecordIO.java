@@ -67,6 +67,9 @@ public final class FileDescriptorRecordIO {
         fdr.setLevel3RecordsUsed(readWordLE(raw, FdrConstants.FDR_LEVEL3_RECORDS_USED));
         fdr.setCreationTimestamp(readDword(raw, FdrConstants.FDR_TIMESTAMP_CREATED));
         fdr.setUpdateTimestamp(readDword(raw, FdrConstants.FDR_TIMESTAMP_UPDATED));
+
+        // 🔴 Das hat bisher gefehlt:
+        fdr.setUsedSectors(fdr.getTotalSectorsAllocated());
     }
 
     private static void writeHeaderFields(byte[] raw, FileDescriptorRecord fdr) {
@@ -98,21 +101,16 @@ public final class FileDescriptorRecordIO {
             int b1 = raw[off + 1] & 0xFF;
             int b2 = raw[off + 2] & 0xFF;
 
+            // Terminator
             if (b0 == 0 && b1 == 0 && b2 == 0) {
                 break;
             }
 
-            int N1 =  b0        & 0x0F;
-            int N2 = (b0 >> 4)  & 0x0F;
-            int N3 =  b1        & 0x0F;
+            // HFDC decoding
+            int start  = ((b1 & 0x0F) << 8) | b0;
+            int length = ((b1 & 0xF0) >> 4) | (b2 << 4);
 
-            int M1 = (b1 >> 4)  & 0x0F;
-            int M2 =  b2        & 0x0F;
-            int M3 = (b2 >> 4)  & 0x0F;
-
-            int start  = (N3 << 8) | (N2 << 4) | N1;
-            int length = (M3 << 8) | (M2 << 4) | M1;
-
+            // Expand sectors
             for (int i = 0; i <= length; i++) {
                 chain.add(start + i);
             }
@@ -148,17 +146,19 @@ public final class FileDescriptorRecordIO {
                 int blockEnd   = prev;
                 int length     = blockEnd - blockStart;
 
+                // HFDC nibble encoding
                 int N1 =  blockStart        & 0x0F;
                 int N2 = (blockStart >> 4)  & 0x0F;
                 int N3 = (blockStart >> 8)  & 0x0F;
 
-                int M1 =  length        & 0x0F;
-                int M2 = (length >> 4)  & 0x0F;
-                int M3 = (length >> 8)  & 0x0F;
+                int M0 = length;
+                int M1 =  M0        & 0x0F;      // low nibble
+                int M2 = (M0 >> 4)  & 0xFF;      // high byte
 
-                raw[off]     = (byte) ((N2 << 4) | N1);
-                raw[off + 1] = (byte) ((M1 << 4) | N3);
-                raw[off + 2] = (byte) ((M3 << 4) | M2);
+                // Write 3-byte DCP entry
+                raw[off]     = (byte)((N2 << 4) | N1);
+                raw[off + 1] = (byte)((M1 << 4) | N3);
+                raw[off + 2] = (byte)(M2);
 
                 off += FdrConstants.DCP_ENTRY_SIZE;
 
@@ -172,10 +172,12 @@ public final class FileDescriptorRecordIO {
             }
         }
 
+        // Terminator
         raw[off]     = 0;
         raw[off + 1] = 0;
         raw[off + 2] = 0;
 
+        // Zero out rest
         for (int i = off + 3; i < DiskLayoutConstants.SECTOR_SIZE; i++) {
             raw[i] = 0;
         }

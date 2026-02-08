@@ -257,4 +257,110 @@ public final class DiskFormat {
                 1 // sectorsPerCluster
         );
     }
+
+    private static DiskDensity detectDensity(com.miriki.ti99.blockdev.api.DiskGeometry geom) {
+        int spt = geom.getSectorsPerTrack();
+        int ssize = geom.getSectorSize();
+
+        if (ssize == 256) {
+            switch (spt) {
+                case 9:  return DiskDensity.SD;
+                case 18: return DiskDensity.DD;
+                case 36: return DiskDensity.UD;
+                default: return DiskDensity.XX;
+            }
+        }
+
+        if (ssize == 512) {
+            return DiskDensity.HD;
+        }
+
+        if (ssize == 1024) {
+            return DiskDensity.HD;
+        }
+
+        return DiskDensity.XX;
+    }
+
+    /*
+    public DiskGeometry toGeometry() {
+        int tracks = getTracksPerSide();
+        int heads  = getSides();
+        int spt    = getSectorsPerTrack();
+        int bps    = DiskLayoutConstants.SECTOR_SIZE;
+
+        return new DiskGeometry(tracks, heads, spt, bps);
+    }
+    */
+
+    private static int computeSectorsPerCluster(int totalSectors) {
+        // TI-DOS: kleine Disks = 1, große Disks = 4
+        return (totalSectors > 1600) ? 4 : 1;
+    }
+    
+    public static DiskFormat generic(com.miriki.ti99.blockdev.api.DiskGeometry geom) {
+        Objects.requireNonNull(geom);
+
+        int totalSectors     = geom.getTotalSectors();
+        if (totalSectors <= FdrConstants.FIRST_DATA_SECTOR_SSSD) {
+            throw new IllegalArgumentException(
+                "Geometry too small for TI-compatible layout: " + totalSectors + " sectors"
+            );
+        }
+
+        int sectorsPerTrack  = geom.getSectorsPerTrack();
+        int tracksPerSide    = geom.getTracksPerHead();
+        int sides            = geom.getHeadsPerDisk();
+        // int sectorSize       = geom.getSectorSize();
+
+        DiskDensity density = detectDensity(geom);
+
+        int vibSector        = VibConstants.VIB_SECTOR;
+        int fdiSector        = FdiConstants.FDI_SECTOR;
+        int firstFdrSector   = FdrConstants.FDR_FIRST_SECTOR_SSSD;
+        int fdrSectorCount   = FdrConstants.FDR_SECTOR_COUNT_SSSD;
+        int firstDataSector  = FdrConstants.FIRST_DATA_SECTOR_SSSD;
+
+        int sectorsPerCluster = computeSectorsPerCluster(totalSectors);
+
+        return new DiskFormat(
+                totalSectors,
+                sectorsPerTrack,
+                tracksPerSide,
+                sides,
+                density,
+                vibSector,
+                fdiSector,
+                firstFdrSector,
+                fdrSectorCount,
+                firstDataSector,
+                sectorsPerCluster
+        );
+    }
+
+    public String describe() {
+        StringBuilder sb = new StringBuilder();
+
+        sb.append("Disk Format:\n");
+        sb.append("  Geometry:\n");
+        sb.append("    Tracks per side : ").append(tracksPerSide).append("\n");
+        sb.append("    Sides           : ").append(sides).append("\n");
+        sb.append("    Sectors/track   : ").append(sectorsPerTrack).append("\n");
+        sb.append("    Total sectors   : ").append(totalSectors).append("\n");
+        sb.append("    Density         : ").append(density).append("\n");
+        sb.append("\n");
+        sb.append("  Layout:\n");
+        sb.append("    VIB sector      : ").append(vibSector).append("\n");
+        sb.append("    FDI sector      : ").append(fdiSector).append("\n");
+        sb.append("    FDR first       : ").append(firstFdrSector).append("\n");
+        sb.append("    FDR count       : ").append(fdrSectorCount).append("\n");
+        sb.append("    Data first      : ").append(firstDataSector).append("\n");
+        sb.append("\n");
+        sb.append("  Clusters:\n");
+        sb.append("    Sectors/cluster : ").append(sectorsPerCluster).append("\n");
+        sb.append("    Cluster count   : ").append(getClusterCount()).append("\n");
+
+        return sb.toString();
+    }
+    
 }

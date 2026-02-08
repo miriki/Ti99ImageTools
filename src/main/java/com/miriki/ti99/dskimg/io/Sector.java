@@ -1,92 +1,93 @@
 package com.miriki.ti99.dskimg.io;
 
-import java.util.Arrays;
 import java.util.Objects;
 
+import com.miriki.ti99.blockdev.api.BlockDevice;
+import com.miriki.ti99.blockdev.api.BlockDeviceException;
 import com.miriki.ti99.dskimg.domain.constants.DiskLayoutConstants;
 
 /**
- * Represents a 256-byte sector inside a TI-99 disk image.
+ * Represents a 256-byte sector backed by a BlockDevice.
  *
- * A Sector is a view into the underlying image byte array. It does not copy
- * the data on construction; instead it exposes read/write access to the
- * corresponding 256-byte slice.
+ * NEW:
+ *  - Sector knows its BlockDevice
+ *  - Sector knows its index
+ *  - Sector writes changes back via flush()
  */
 public final class Sector {
 
-    private final byte[] imageBytes; // full disk image
-    private final int offset;        // byte offset of this sector in the image
+    private final BlockDevice device;
+    private final int index;
+    private final byte[] data;
 
-    // ============================================================
-    //  CONSTRUCTOR
-    // ============================================================
+    public Sector(BlockDevice device, int index, byte[] sectorBytes) {
+        this.device = Objects.requireNonNull(device, "device must not be null");
+        this.index = index;
 
-    public Sector(byte[] imageBytes, int sectorIndex) {
-        Objects.requireNonNull(imageBytes, "imageBytes must not be null");
-
-        int off = sectorIndex * DiskLayoutConstants.SECTOR_SIZE;
-        if (off < 0 || off + DiskLayoutConstants.SECTOR_SIZE > imageBytes.length) {
-            throw new IndexOutOfBoundsException(
-                    "Sector " + sectorIndex + " out of bounds for image size " + imageBytes.length
+        Objects.requireNonNull(sectorBytes, "sectorBytes must not be null");
+        if (sectorBytes.length != DiskLayoutConstants.SECTOR_SIZE) {
+            throw new IllegalArgumentException(
+                    "Sector must be exactly " + DiskLayoutConstants.SECTOR_SIZE + " bytes"
             );
         }
 
-        this.imageBytes = imageBytes;
-        this.offset = off;
+        this.data = sectorBytes;
     }
 
     // ============================================================
-    //  READ ACCESS
+    // READ ACCESS
     // ============================================================
 
-    /** Returns a defensive copy of the 256 bytes of this sector. */
     public byte[] getBytes() {
-        return Arrays.copyOfRange(imageBytes, offset, offset + DiskLayoutConstants.SECTOR_SIZE);
+        return data; // NO COPY — this is intentional and required
     }
 
-    /** Reads a single byte from the sector. */
-    public byte get(int index) {
-        checkIndex(index);
-        return imageBytes[offset + index];
+    public byte get(int offset) {
+        checkOffset(offset);
+        return data[offset];
     }
 
-    /** Returns the fixed sector size (256 bytes). */
     public int getSize() {
         return DiskLayoutConstants.SECTOR_SIZE;
     }
 
     // ============================================================
-    //  WRITE ACCESS
+    // WRITE ACCESS
     // ============================================================
 
-    /** Overwrites the entire sector with the given 256-byte array. */
-    public void setData(byte[] data) {
-        Objects.requireNonNull(data, "data must not be null");
-        requireExactSize(data.length);
-        System.arraycopy(data, 0, imageBytes, offset, DiskLayoutConstants.SECTOR_SIZE);
+    public void set(int offset, byte value) {
+        checkOffset(offset);
+        data[offset] = value;
     }
 
-    /** Writes a single byte at the given index. */
-    public void set(int index, byte value) {
-        checkIndex(index);
-        imageBytes[offset + index] = value;
-    }
-
-    // ============================================================
-    //  INTERNAL HELPERS
-    // ============================================================
-
-    private void checkIndex(int index) {
-        if (index < 0 || index >= DiskLayoutConstants.SECTOR_SIZE) {
-            throw new IndexOutOfBoundsException("Sector byte index " + index);
-        }
-    }
-
-    private void requireExactSize(int length) {
-        if (length != DiskLayoutConstants.SECTOR_SIZE) {
+    public void setData(byte[] newData) {
+        Objects.requireNonNull(newData);
+        if (newData.length != DiskLayoutConstants.SECTOR_SIZE) {
             throw new IllegalArgumentException(
                     "Sector data must be exactly " + DiskLayoutConstants.SECTOR_SIZE + " bytes"
             );
+        }
+        System.arraycopy(newData, 0, data, 0, data.length);
+    }
+
+    /**
+     * Writes the modified sector back to the BlockDevice.
+     */
+    public void flush() {
+        try {
+            device.writeSector(index, data);
+        } catch (BlockDeviceException e) {
+            throw new RuntimeException("Failed to write sector " + index, e);
+        }
+    }
+
+    // ============================================================
+    // INTERNAL HELPERS
+    // ============================================================
+
+    private void checkOffset(int offset) {
+        if (offset < 0 || offset >= DiskLayoutConstants.SECTOR_SIZE) {
+            throw new IndexOutOfBoundsException("Sector byte index " + offset);
         }
     }
 }
